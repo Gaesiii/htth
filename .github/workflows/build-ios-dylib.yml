@@ -1,0 +1,89 @@
+name: Build HTTH iOS Bridge Dylib
+
+on:
+  push:
+    branches: [ main ]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build-ios-dylib:
+    runs-on: macos-14
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Inspect Xcode & iOS SDK
+        run: |
+          xcodebuild -version
+          xcrun --sdk iphoneos --show-sdk-path
+          xcrun --sdk iphoneos --show-sdk-version
+
+      - name: Compile ARM64 iOS dylib (htth_ios.dylib)
+        run: |
+          mkdir -p build
+          xcrun --sdk iphoneos clang \
+            -arch arm64 \
+            -miphoneos-version-min=13.0 \
+            -dynamiclib \
+            -install_name @executable_path/htth_ios.dylib \
+            -fobjc-arc \
+            -O2 \
+            -Wall \
+            -Wno-deprecated-declarations \
+            -Wno-nullability-completeness \
+            ios-bridge/fishhook.c \
+            ios-bridge/TiDbClient.m \
+            ios-bridge/CfTunnelProxy.m \
+            ios-bridge/HtthIosBridge.m \
+            -framework Foundation \
+            -framework UIKit \
+            -framework Security \
+            -framework CFNetwork \
+            -framework GLKit \
+            -framework QuartzCore \
+            -o build/htth_ios.dylib
+
+      - name: Verify ARM64 Mach-O binary
+        run: |
+          file build/htth_ios.dylib
+          lipo -info build/htth_ios.dylib
+          otool -L build/htth_ios.dylib
+          otool -D build/htth_ios.dylib
+          ls -lh build/htth_ios.dylib
+          shasum -a 256 build/htth_ios.dylib > build/htth_ios.dylib.sha256
+          cat build/htth_ios.dylib.sha256
+
+      - name: Run macOS unit test on TiDbClient crypto
+        run: |
+          clang -fobjc-arc -O2 -Wno-deprecated-declarations -Wno-nullability-completeness \
+            ios-bridge/TiDbClient.m \
+            ios-bridge/test_tidb_crypto.m \
+            -framework Foundation \
+            -framework Security \
+            -framework CFNetwork \
+            -o build/test_tidb_crypto
+          ./build/test_tidb_crypto
+
+      - name: Upload workflow artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: htth_ios_dylib
+          path: |
+            build/htth_ios.dylib
+            build/htth_ios.dylib.sha256
+
+      - name: Publish to GitHub Release (latest)
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          if gh release view latest >/dev/null 2>&1; then
+            gh release upload latest build/htth_ios.dylib build/htth_ios.dylib.sha256 --clobber
+          else
+            gh release create latest build/htth_ios.dylib build/htth_ios.dylib.sha256 \
+              --title "HTTH iOS Bridge Dylib (latest)" \
+              --notes "Automated ARM64 iOS dylib build (zero secrets; reads htth_tidb.json from app bundle at runtime)."
+          fi
